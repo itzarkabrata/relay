@@ -11,3 +11,7 @@ wheels/
 
 # Environment variables
 .env
+
+# Database files
+outputs/relay.db
+outputs/trace.jsonl
