@@ -1,0 +1,9 @@
+langgraph
+langgraph-checkpoint-sqlite
+langchain
+langchain-ollama 
+langchain-google-genai 
+pydantic 
+rapidfuzz 
+streamlit 
+python-dotenv
