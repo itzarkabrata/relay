@@ -171,6 +171,7 @@ class ReviewKind(StrEnum):
     POLICY_QUESTION = "policy_question"
     LOW_CONFIDENCE = "low_confidence"
     LLM_FAILURE = "llm_failure"
+    MISSING_FROM_SHEET = "missing_from_sheet"
 
 
 class ReviewStatus(StrEnum):
@@ -474,6 +475,12 @@ class DraftTrack(BaseModel):
         default=None, description="Vendor name the client asked for, else null."
     )
     rationale: str
+    evidence_quote: str | None = Field(
+        default=None, description="Short exact quote from the text showing why this training is needed."
+    )
+    payer_quote: str | None = Field(
+        default=None, description="Exact quote that states who pays. Required whenever payer_hint is set."
+    )
 
 
 class PlanDraft(BaseModel):
@@ -497,6 +504,9 @@ class EventCandidate(BaseModel):
     note: str
     evidence_quote: str = Field(description="Short exact quote from the text.")
     confidence: float = Field(ge=0, le=1)
+    consent: ConsentAnswer | None = Field(
+        default=None, description="Only for payer_consent events: yes, no or unclear."
+    )
 
 
 class EventCandidates(BaseModel):

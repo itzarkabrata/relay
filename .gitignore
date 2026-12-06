@@ -15,3 +15,6 @@ wheels/
 # Database files
 outputs/relay.db
 outputs/trace.jsonl
+outputs/eval.db
+outputs/trace_eval.jsonl
+outputs/evaluation.md

@@ -650,12 +650,15 @@ def detect_risks(
         scored_fails = [a for a in track.attempts if a.score is not None and a.score < PASS_MARK]
         missed_retest = any(a.absent and a.kind.value == "retest" for a in track.attempts)
         missed_test = any(a.absent and a.kind.value == "test" for a in track.attempts)
+        # Only alert while the problem is still open: a trainee who has since passed the
+        # retest (stage moved on) must not keep getting "failed test" alerts every day.
+        still_open = track.stage == TrackStage.RETEST_DUE
         if len(scored_fails) >= 2 or missed_retest:
             findings.append(RiskFinding(
                 kind=AlertKind.RETEST_FAILED_OR_MISSED, severity=Severity.HIGH, skill=skill,
                 reason=f"{skill.value}: retest failed or missed; no free retest is left",
                 rule="a second retest is not allowed (payer rule 7)"))
-        elif scored_fails or missed_test:
+        elif still_open and (scored_fails or missed_test):
             findings.append(RiskFinding(
                 kind=AlertKind.TEST_FAILED, severity=Severity.WARN, skill=skill,
                 reason=f"{skill.value}: test failed or missed; a free retest is available",
