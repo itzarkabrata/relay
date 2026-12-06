@@ -146,7 +146,8 @@ def test_gemini_without_a_key_is_a_clean_unavailable_error():
 # ---- settings and the real model objects (no network is used) ---------------------------------------------
 def test_env_defaults_and_overrides():
     s = load_settings({})
-    assert (s.provider, s.temperature, s.max_retries) == ("gemini", 0.0, 2)
+    assert (s.provider, s.ollama_model, s.temperature, s.max_retries, s.timeout_seconds) == ("ollama", "qwen2.5:3b", 0.0, 2, 120.0)
+    assert load_settings({"LLM_PROVIDER": "gemini"}).timeout_seconds == 30.0     # hosted API: shorter wait
     s = load_settings({"LLM_PROVIDER": "OLLAMA", "OLLAMA_MODEL": "gemma3:1b", "LLM_TIMEOUT_SECONDS": "45",
                        "LLM_MAX_RETRIES": "1"})
     assert (s.provider, s.model_name, s.timeout_seconds, s.max_retries) == ("ollama", "gemma3:1b", 45.0, 1)

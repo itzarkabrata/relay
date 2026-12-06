@@ -2,8 +2,8 @@
 llm.py - the ONLY place that knows which model is running.
 
 Switch the model by editing .env, nothing else:
-    LLM_PROVIDER=gemini   hosted Gemini Flash (free tier, good for development)
-    LLM_PROVIDER=ollama   small local model (the assessment's default for the demo)
+    LLM_PROVIDER=ollama   small local model (the default: the core flow runs on your own machine)
+    LLM_PROVIDER=gemini   hosted Gemini Flash (a declared fallback; used for development and comparison)
     LLM_PROVIDER=off      no model at all: every call fails cleanly, so you can show
                           the "model is offline" path (rules + human review queue)
 
@@ -53,10 +53,10 @@ class LLMOutputError(Exception):
 # settings (.env)
 # ----------------------------------------------------------------------------
 class LLMSettings(BaseModel):
-    provider: str = "gemini"
+    provider: str = "ollama"                    # local by default: the assessment wants the core flow on your own machine
     gemini_model: str = "gemini-flash-latest"
     google_api_key: str | None = None
-    ollama_model: str = "qwen2.5:1.5b"
+    ollama_model: str = "qwen2.5:3b"
     ollama_base_url: str = "http://localhost:11434"
     temperature: float = 0.0
     timeout_seconds: float = 30.0
@@ -78,17 +78,17 @@ def load_settings(env: dict[str, str] | None = None) -> LLMSettings:
         except ImportError:                      # python-dotenv is in pyproject, but never crash on it
             pass
         env = dict(os.environ)
-    provider = env.get("LLM_PROVIDER", "gemini").strip().lower()
+    provider = env.get("LLM_PROVIDER", "ollama").strip().lower()
     if provider not in PROVIDERS:
         raise ValueError(f"LLM_PROVIDER must be one of {PROVIDERS}, got '{provider}'")
     return LLMSettings(
         provider=provider,
         gemini_model=env.get("GEMINI_MODEL", "gemini-flash-latest"),
         google_api_key=env.get("GOOGLE_API_KEY") or None,
-        ollama_model=env.get("OLLAMA_MODEL", "qwen2.5:1.5b"),
+        ollama_model=env.get("OLLAMA_MODEL", "qwen2.5:3b"),
         ollama_base_url=env.get("OLLAMA_BASE_URL", "http://localhost:11434"),
         temperature=float(env.get("LLM_TEMPERATURE", "0")),
-        timeout_seconds=float(env.get("LLM_TIMEOUT_SECONDS", "30")),
+        timeout_seconds=float(env.get("LLM_TIMEOUT_SECONDS", "120" if provider == "ollama" else "30")),   # a laptop CPU is slower than a hosted API
         max_retries=int(env.get("LLM_MAX_RETRIES", "2")),
         min_interval_seconds=float(env.get("LLM_MIN_INTERVAL_SECONDS", "0")),
         rate_limit_wait_seconds=float(env.get("LLM_RATE_LIMIT_WAIT_SECONDS", "20")),
@@ -110,6 +110,7 @@ def build_chat_model(s: LLMSettings) -> Any:
                                           max_retries=0)           # we do the retrying, so it is traced
         from langchain_ollama import ChatOllama
         return ChatOllama(model=s.ollama_model, base_url=s.ollama_base_url, temperature=s.temperature,
+                          num_ctx=8192,                                 # Ollama's default window is small; briefs + rules need more
                           client_kwargs={"timeout": s.timeout_seconds})
     except ImportError as e:
         raise LLMUnavailable(f"package for provider '{s.provider}' is not installed: {e}") from e

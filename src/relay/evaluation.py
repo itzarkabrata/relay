@@ -331,16 +331,21 @@ def run_evaluation(llm: LLM, data_dir: str | Path, workdir: str | Path | None = 
 
 def to_markdown(results: list[CaseResult], model_label: str, diagnostics: list[str] | None = None) -> str:
     n = sum(r.passed for r in results)
-    lines = [f"# Relay evaluation: {n} of {len(results)} cases pass", "", f"Model: {model_label}. "
-             f"Cases are my own reading of the data pack (it has no answer key). Each checks the stored result.", "",
-             "| # | Case | Result | What was seen |", "|---|---|---|---|"]
+    cell = lambda t: str(t).replace("|", "/").replace("\n", " ")
+    lines = [f"# Relay evaluation: {n} of {len(results)} cases right ({round(100 * n / max(1, len(results)))}%)", "",
+             f"Model: {model_label}. The cases are my own reading of the data pack (it has no answer key). "
+             "Each case checks the stored result (database and plan), never the model's wording, so the same table "
+             "works for any model.", "",
+             "| # | Test case | What a correct system does | What the system produced | Right? |",
+             "|---|---|---|---|---|"]
     for r in results:
-        lines.append(f"| {r.id} | {r.title} | {'PASS' if r.passed else '**FAIL**'} | {r.detail.replace('|', '/')} |")
+        lines.append(f"| {r.id} | {cell(r.title)} | {cell(r.expected)} | {cell(r.detail)} | {'right' if r.passed else '**WRONG**'} |")
+    lines += ["", f"**Overall score: {n} / {len(results)}.**"]
     fails = [r for r in results if not r.passed]
     if fails:
-        lines += ["", "## Failures, with what was expected"]
-        lines += [f"- **{r.id}. {r.title}**: expected: {r.expected}. Trap: {r.trap}." for r in fails]
+        lines += ["", "## Wrong cases, and why they are hard"]
+        lines += [f"- **{r.id}. {r.title}**: {r.trap}." for r in fails]
     if diagnostics:
-        lines += ["", "## Model problems seen during the run (these usually explain the failures above)"]
+        lines += ["", "## Model problems seen during the run (these usually explain the wrong cases above)"]
         lines += [f"- {d}" for d in diagnostics]
     return "\n".join(lines) + "\n"

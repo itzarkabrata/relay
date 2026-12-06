@@ -1,115 +1,142 @@
-# Relay: a coordinator that runs a trainee project end to end
+# Relay: a team of agents that runs a trainee project
 
-Scenario B of the Junior Agentic Developer assessment. Relay turns a client's email into a **checked project plan**,
-then runs the project **day by day**: reads vendor sheets, replies and coordinator notes, moves each trainee along
-allowed steps only, spots who is stuck, and drafts messages. **A human approves the plan and every outgoing message.**
+Scenario B of the Junior Agentic Developer assessment. Relay turns a client's email into a **checked plan** that a
+human approves, then runs the trainee project **day by day**: it reads vendor sheets, emails, WhatsApp replies and
+coordinator notes, moves each trainee only along allowed steps, spots who is stuck, and drafts messages.
+**A person approves the plan and every message.** The model runs **on your own laptop** (Ollama).
 
-## Run it (three commands)
+## Run it
+
+You need two things installed first: [uv](https://docs.astral.sh/uv/) (it fetches the right Python) and
+[Ollama](https://ollama.com/download) (open the app once so the server is running). Then, from this folder:
 
 ```
+ollama pull qwen2.5:3b
 uv sync
-copy .env.example .env        (macOS/Linux: cp .env.example .env)   then put your Gemini key in .env
 uv run streamlit run app.py
 ```
 
-Other commands: `uv run pytest -q` (tests) and `uv run python scripts/evaluate.py` (the 18-case evaluation, writes
-`outputs/evaluation.md`). Step by step from a terminal: `uv run python scripts/run_day.py --help`.
-Start from a clean slate by deleting `outputs/relay.db`.
+No `.env` file is needed: the defaults are local. The first call is slow (the model loads into memory); after that a
+day takes a few minutes on a laptop CPU. On the Plan tab click **Draft the plan**, approve it, then click **Run day 1**, **Run day 2** and so on.
 
-### Hosted model or your own model
-
-One line in `.env` switches the model, nothing else changes:
-
-| `LLM_PROVIDER` | Runs on | Notes |
-|---|---|---|
-| `gemini` | Google's servers (free tier) | needs `GOOGLE_API_KEY`; this is what the evaluation below used |
-| `ollama` | your machine | `ollama pull qwen2.5:1.5b`, then set `LLM_PROVIDER=ollama` |
-| `off` | nowhere | no model: nothing is guessed, every unread message goes to the human queue |
-
-The assessment guide asks that the finished system can run on a model you host yourself. The switch is built and
-tested with a fake model, **but I have not yet measured how many of the 18 cases a small local model passes**: run
-`scripts/evaluate.py` with `LLM_PROVIDER=ollama` and read the table (it says exactly which messages the model got wrong).
-
-## What the model decides and what plain code decides
-
-| The MODEL (reads and words) | CODE (everything with a right answer) |
+| Also useful | |
 |---|---|
-| Reads a client email and fills a small plan draft: trainings, who the email says pays, dates, what it is silent about | Picks vendor and batch, looks up fees, checks seats / timeline / certification / payer rules, adds up money, decides if the plan can go to a human |
-| Reads one message (email, WhatsApp, note) and lists the events it reports, each with an exact quote | Checks the quote really is in the message; matches names to trainee IDs; decides how certain an event is; attendance and test scores are **never** read from text (they come from vendor sheets) |
-| Words a message from a short list of facts | Chooses who gets a message and when, and writes every fact in it; rejects any wording that adds a number, drops a required date or name, or contains an email or phone |
-| | All transitions, attendance (80%), pass mark (60), retests, drop rule, risk thresholds, costs |
+| `uv run pytest -q` | 252 tests (a scripted fake model, so they need no Ollama) |
+| `uv run python scripts/evaluate.py` | the 18-case evaluation, writes `outputs/evaluation.md` |
+| `uv run python scripts/run_day.py --help` | the same flow from a terminal |
+| delete `outputs/relay.db` | start again from a clean slate |
 
-Why: a wrong number or a wrong drop costs real money or a real person's place; a slightly clumsy sentence does not.
-The model is never allowed to drop anyone, move a stage, approve anything or change a number.
-Every model answer is **checked by code and retried with the exact reason it was rejected**; if the model is down or
-keeps failing, nothing is guessed: the message goes to the human review queue and the day stays open until it is read.
+## The model
+
+* **Path:** *Host and build*. Ollama serves the model; the agents and the orchestrator are my own Python (LangGraph).
+* **Model:** `qwen2.5:3b` (about 3 billion parameters), Ollama's default 4-bit build (about 2 GB, so it fits an 8 GB laptop;
+  check with `ollama show qwen2.5:3b`). It is small enough to leave room for the app and follows JSON schemas better than the
+  1B models I considered. A 7B model is better but tight on 8 GB.
+* **Declared fallback:** Google Gemini, only for development and as a comparison. It is never used unless `.env` says
+  `LLM_PROVIDER=gemini`. With it, **names are sent to Google** (emails and phone numbers are always removed first).
+* **Switch:** one line in `.env` (see `.env.example`): `ollama`, `gemini`, or `off` (no model at all: everything unread goes to the human queue).
+
+## The agents
+
+An orchestrator (`graph.py`, a LangGraph state graph) decides what runs next and pauses for people.
+Each agent has one job and passes **validated typed objects** (pydantic), not paragraphs.
+
+| Agent | Kind | Job | Input | Output | Tool it uses |
+|---|---|---|---|---|---|
+| **Planner** `planner.py` | model + code | client email to draft plan; client change to the next plan version | brief text | `PlanDraft`, then `PlanVersion` with checks | vendor/batch lookup, cost calculator |
+| **Reader** `reader.py` | model + code | one message to events, each with an exact quote | one email, WhatsApp or note | `UpdateEvent` (certainty, source, confidence) | quote verifier |
+| **Matcher** `matching.py` | code | name as written to trainee ID | a name, the roster | `MatchResult` (id, confidence, method) | roster lookup, fuzzy match |
+| **Runner** `runner.py` | code | applies sheets and events to trainee state | sheets, events, live plan | `TraineeState`, alerts | state machine, rules |
+| **Risk spotter** `rules.py` | code | finds stuck and at-risk trainees | trainee states | `Alert` (reason + the rule that fired) | rule thresholds |
+| **Drafter** `drafter.py` | model + code | facts to a message draft | facts computed by code | `MessageDraft` (model wording or template) | message check |
+| **Reporter** `report.py` | code | end-of-week status | database | `WeeklyStatus` | SQLite |
+
+(The design page numbers nine steps: it shows the plan checker and the file ingest separately.)
+
+Human steps (the graph stops and waits): approve a plan, approve or reject every message, confirm every drop, resolve review items.
+One design page with the drawing, the records, the agent state and the log entry: `docs/system_design.pdf`.
+
+## What the model does and what plain code does
+
+| MODEL (language and mess) | CODE (anything with a right answer) |
+|---|---|
+| Reads the client email into a small draft plan | Picks vendor and batch, checks seats, dates, certification, payer rules, adds up money |
+| Reads a message into events with an exact quote | Checks the quote is really in the message; matches names; fixes the certainty by event kind |
+| Words a message from a short list of facts | Decides who gets a message and when; rejects wording that adds a number, drops a fact, or leaks a contact detail |
+| | Attendance (80%), pass mark (60), retests, drops, risk thresholds, stage moves, costs |
+
+Attendance and scores are **never** read from text; they come from the vendor sheets. The model can never drop anyone,
+move a stage, approve anything or change a number.
 
 ## The hard parts
 
-**Uncertain updates ("Rahul not well, may skip").** Every event carries a certainty: *confirmed*, *tentative* or *hearsay*,
-and code fixes the certainty by the kind of event (hearsay stays hearsay however the model labels it). A tentative event
-is stored as a flag on the trainee and changes no attendance; Rahul attends on day 4 and it never becomes an absence.
-"Riya dropped? confirm" becomes a review item that says *NOT a drop*; her own email on day 5 is what proposes the drop.
+**Uncertain updates.** Every event has a certainty (*confirmed*, *tentative*, *hearsay*) that code sets from the event's kind.
+"Rahul not well, may skip tomorrow" is a held flag, not an absence. "Riya dropped? confirm" (heard from others, and "Riya" fits
+two trainees) becomes a review item that says *not a drop*. Riya's own email on day 5 is what proposes the drop.
 
-**Memory across days.** Nothing replays history into a prompt. Each trainee has a small state record (stage per
-training, attendance by date, attempts, no-contact days, nudges sent, tentative flags, their written fee answers) and
-agents get facts computed from it. Events have deterministic IDs, so reading a message twice adds nothing.
+**Memory across days.** No history is replayed into a prompt. Each trainee carries a small state record (stage per training,
+attendance by date, attempts, no-contact days, nudges sent, held flags, written fee answers). Agents get facts computed from it.
 
-**Money clarity.** Payer is stored **per training**, and each trainee's written consent is stored separately. The status page
-shows cost by payer at any moment (and the plan screen shows ABC spend against the Rs 60,000 limit), with "not decided yet" shown as its own line, never hidden.
+**Money.** The payer is stored per training and each trainee's written consent is stored separately. The status shows cost by
+payer (ABC, client, trainee, and *not decided yet* on its own line). Trainee-pay needs a fee of Rs 3,000 or less **and** a written
+yes from every trainee; ABC spend above Rs 60,000 needs the account lead.
 
-**Same day twice changes nothing.** Files are recognised by content and date (the RESEND of 18 Nov is a true repeat; 19 Nov
-has the same content but a different date and is not). Every write is keyed. A day is saved in one database transaction. Evaluation case 18 feeds every day in twice and requires an identical result.
+**Same input twice.** Files are recognised by content, so the 18 Nov resend is a repeat. Events, alerts, review items and drafts have
+deterministic IDs, writes are `INSERT OR IGNORE`, and a day is saved in one transaction.
 
-**A change mid-flight (day 3, Logic).** The live plan is never edited. The client's request makes plan **v2** and an
-impact report (where every trainee is today). v1 keeps running until a human approves v2; approving it re-derives stages, so
-a trainee who was ready for interview falls back to "In training" because Logic is now required.
+**A change mid-flight (day 3, Logic).** A live plan is never edited. The client's email makes plan **v2** and an impact report; v1
+keeps running until a human approves v2. The first v2 draft (trainees pay) fails the rules because only 6 of 20 agreed in writing.
 
-## Rules I had to interpret (please confirm)
+## When the model fails
 
-* **Trainee-paid Logic cannot work.** Payer rule 1 gives each training exactly one payer; only 6 of 20 trainees said yes, and
-  consent was "up to Rs 3,000". Rule 2 needs written agreement from every trainee. So someone else pays, which is a decision for a human.
-  If ABC pays it is Rs 40,000 + Rs 60,000 = Rs 100,000, above Rs 60,000, so the account lead must approve.
-* **Drop by no contact.** The handbook is not explicit about when the 3 days start. I count working days from the first day
-  with no contact and require 2 nudges; the proposal's text says what was counted. Every drop is only a proposal until the coordinator confirms.
-* **Risk thresholds (mine, with reasons in `rules.py`):** 2 absences in a row = warn, 3 = high (a 3-session training cannot reach 80%
-  after 2 misses); no reply for 2 working days = the "48 hours" idea; a trainee is flagged as soon as 80% is out of reach.
-* **Failed retest** proposes "Not cleared" and asks the coordinator to confirm (the handbook does not say who confirms).
-* **Certification fees** are counted only for trainees who passed the test so far (rule 6: charged only for those who sit the exam).
-* **A trainee missing from a vendor sheet** (Nikhil, day 1) is flagged for review; no attendance value is invented.
-* **Declining a drop** restarts the no-contact count so the same drop is not proposed again the next day.
+Every model call goes through one function (`llm.py`) with the same safety net:
 
-## Evaluation
+1. the answer must match its pydantic schema (broken JSON is caught);
+2. a content check can reject it (for example a quote that is not in the message: a made-up fact);
+3. a rejected answer is **retried with the exact reason** shown to the model;
+4. an event with model confidence below **0.6** goes to the human review queue instead of being applied;
+5. if the model is slow, wrong or offline, the system says so in the trace, falls back to a template or a review item, and the day stays open until every message is read. It never crashes silently.
 
-`scripts/evaluate.py` runs the plan, approves v1 as "coordinator (evaluation script)", runs all five days and checks 18 cases
-against the **stored result** (not the model's wording): the traps in the pack plus plan checks, the Logic change, approvals and re-runs.
-The cases are my own reading of the data pack, which has no answer key.
-Last run with `gemini-3.5-flash-lite`: **18 of 18 pass** (`outputs/evaluation.md`). The unit tests use a scripted model, so they prove
-the code, not the model; the evaluation is what proves the model.
-When the model misreads something, the report lists the message and the reason (one real example: Gemini first labelled a client email as a WhatsApp consent; the check rejected it and the retry was right).
+## Trace and evaluation
+
+Every agent step writes one line to `outputs/trace.jsonl` and the database: agent, input, output, duration, whether its checks passed,
+the notes of any rejected answer, and which model ran. The **Trace** tab shows it live.
+
+`scripts/evaluate.py` runs the plan and all five days, then checks 18 cases against the **stored result** (not the model's wording):
+plan correctness, name traps, duplicate rows, a resent file, hearsay, "maybe", the Logic change, money, approvals and re-runs.
+The cases are my own reading of the data pack, which has no answer key. The table (case, what is correct, what the system produced,
+right or wrong, score) is written to `outputs/evaluation.md`. See `docs/evaluation.md` for the results I recorded.
 
 ## Privacy
 
-Email addresses and phone numbers are removed before any text reaches the model. **Names are still sent** (they are needed to tell trainees
-apart), so with `gemini` they go to Google's hosted API; with `ollama` nothing leaves the machine. No message contains an email address or phone number (a check, and evaluation case 17), and
-trainee-facing messages never mention dropping.
+Emails and phone numbers are removed before any text reaches a model. With the default (Ollama) nothing leaves the machine.
+Trainee-facing messages never mention dropping and no message contains an email or phone number (a check, and evaluation case 17).
 
-## Known limits
+## Assumptions to confirm, and limits
 
-* Sending is simulated: an approved message is only marked as sent. No real email or WhatsApp is sent.
-* Plan changes for a training that is already in the plan (not a new one) become a question for a human, not an automatic edit.
-* One project at a time (`NL-01`); `Client` and `Project` are configuration, not database tables.
-* The first reading of a message by a small model may need retries; the day stays open until every message is read.
+* **Trainee-paid Logic cannot work** under payer rules 1 and 2 (6 of 20 said yes), so someone else must pay: a human decision.
+* **Drop by silence:** I count working days from the first day with no contact and require 2 nudges. Every drop is only a proposal until the coordinator confirms.
+* **Risk thresholds are mine** (2 absences in a row = warn, 3 = high; no reply for 2 working days; flagged as soon as 80% is out of reach). Reasons are in `rules.py`.
+* **A second retest is not allowed** (rule 7), so a missed retest with a valid reason (Zoya) goes to a human.
+* **Certification fees** are counted only for trainees who have passed the test (rule 6).
+* Sending is simulated: an approved message is only marked as sent. One project at a time (`NL-01`).
+* The small model is weaker than a hosted one; see `docs/honesty.md` for what it gets wrong.
+
+## Built with
+
+AI coding assistants: Claude (Anthropic) for most of the code and tests, with an earlier draft of `runner.py` from another assistant that I then
+reviewed and fixed. I can explain every file; `docs/system_design.pdf` is the map.
 
 ## Where things are
 
 ```
-app.py                  Streamlit screen (plan, days, messages, needs-you, status, trace)
+app.py                  Streamlit screen (plan, days, messages, needs you, status, trace)
 src/relay/models.py     every data shape                src/relay/state_machine.py  allowed transitions
-src/relay/rules.py      all the rules, as code          src/relay/planner.py        brief -> plan, change -> next version
+src/relay/rules.py      all rules as code               src/relay/planner.py        brief -> plan, change -> next version
 src/relay/reader.py     message -> checked events       src/relay/matching.py       names -> trainee IDs
 src/relay/runner.py     one day -> trainee state        src/relay/drafter.py        facts -> message drafts
 src/relay/graph.py      the orchestrator + human steps  src/relay/report.py         end-of-week status
-src/relay/db.py         SQLite (all SQL in one file)    src/relay/llm.py            Gemini / Ollama switch, retries, cache
-src/relay/evaluation.py the 18 cases                    docs/behind_the_code.md     entity sketch + state machine (one page)
+src/relay/db.py         SQLite (all SQL in one file)    src/relay/llm.py            Ollama / Gemini switch, retries, cache
+src/relay/trace.py      the run log                     src/relay/evaluation.py     the 18 cases
+docs/                   system_design.pdf, behind_the_code.md, evaluation.md, honesty.md, video_script.md
 ```
